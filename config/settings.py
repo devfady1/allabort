@@ -169,7 +169,7 @@ def _build_channel_layers() -> dict:
             "default": {
                 "BACKEND": "channels_redis.core.RedisChannelLayer",
                 "CONFIG": {
-                    "hosts": [redis_url],
+                    "hosts": [{"address": redis_url, "socket_timeout": None}],
                 },
             }
         }
