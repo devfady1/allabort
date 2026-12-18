@@ -148,7 +148,14 @@ class GeminiClientTests(TransactionTestCase):
         self.assertEqual(GeminiClient.extract_text(res), "model3-ok")
         self.assertEqual(len(calls), 5)  # 2 keys * 2 exhausted models + 1 success on model 3
         self.assertEqual(calls[0][1].get("thinkingConfig"), {"thinkingBudget": 0})
-        self.assertNotIn("thinkingConfig", calls[-1][1])
+        self.assertEqual(calls[-1][1].get("thinkingConfig"), {"thinkingLevel": "MINIMAL"})
+        self.assertIsNone(
+            GeminiClient._payload_for_model({"generationConfig": {}}, "gemma-4-26b-a4b-it")["generationConfig"].get("thinkingConfig")
+        )
+        self.assertEqual(
+            GeminiClient._payload_for_model({"generationConfig": {}}, "gemini-4-hydrogen")["generationConfig"].get("thinkingConfig"),
+            {"thinkingLevel": "LOW"},
+        )
 
 
 class AIServicesTests(TransactionTestCase):

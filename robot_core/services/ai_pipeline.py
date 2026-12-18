@@ -105,7 +105,7 @@ async def generate_ai_reply(
         "contents": _build_conversation_contents(history_messages, user_text),
         "generationConfig": {
             "temperature": 0.7,
-            "maxOutputTokens": 180,
+            "maxOutputTokens": 260,
             "responseMimeType": "application/json",
             "responseSchema": {
                 "type": "OBJECT",

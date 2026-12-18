@@ -76,14 +76,25 @@ class GeminiClient:
 
     @staticmethod
     def _payload_for_model(payload: dict[str, Any], model: str) -> dict[str, Any]:
-        if "2.5" not in model:
-            return payload
         gen_cfg = payload.get("generationConfig")
-        if isinstance(gen_cfg, dict) and "thinkingConfig" in gen_cfg:
+        has_custom_thinking = isinstance(gen_cfg, dict) and "thinkingConfig" in gen_cfg
+        lower_model = model.lower()
+
+        thinking_cfg: dict[str, Any] | None = None
+        if not has_custom_thinking:
+            if "2.5" in lower_model:
+                thinking_cfg = {"thinkingBudget": 0}
+            elif "flash-lite" in lower_model:
+                thinking_cfg = {"thinkingLevel": "MINIMAL"}
+            elif lower_model.startswith("gemini-3") or lower_model.startswith("gemini-4"):
+                thinking_cfg = {"thinkingLevel": "LOW"}
+
+        if thinking_cfg is None:
             return payload
+
         cloned = dict(payload)
         new_cfg = dict(gen_cfg) if isinstance(gen_cfg, dict) else {}
-        new_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+        new_cfg["thinkingConfig"] = thinking_cfg
         cloned["generationConfig"] = new_cfg
         return cloned
 
