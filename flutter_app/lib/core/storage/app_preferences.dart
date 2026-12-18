@@ -13,7 +13,7 @@ class AppPreferencesState {
     this.autoReconnect = true,
   });
 
-  static const String defaultBaseUrl = 'http://127.0.0.1:8000';
+  static const String defaultBaseUrl = 'https://robot.maharamedsystems.com';
 
   final String baseUrl;
   final String? activeDeviceId;
@@ -49,7 +49,7 @@ class AppPreferencesState {
   String get wsOrigin {
     final uri = Uri.tryParse(normalizedBaseUrl);
     if (uri == null || uri.host.isEmpty) {
-      return 'ws://127.0.0.1:8000';
+      return 'wss://robot.maharamedsystems.com';
     }
     final scheme = uri.scheme == 'https' ? 'wss' : 'ws';
     final portPart = uri.hasPort ? ':${uri.port}' : '';

@@ -104,7 +104,7 @@ class AppStrings {
   String get test => isArabic ? 'اختبار' : 'Test';
   String get testing => isArabic ? 'جارٍ الفحص...' : 'Testing...';
   String get editServerUrl => isArabic ? 'تعديل رابط السيرفر' : 'Edit server URL';
-  String get serverUrlHint => 'http://127.0.0.1:8000';
+  String get serverUrlHint => 'https://robot.maharamedsystems.com';
   String get invalidServerUrl => isArabic
       ? 'أدخل رابطاً صحيحاً يبدأ بـ http:// أو https://'
       : 'Enter a valid URL starting with http:// or https://';
