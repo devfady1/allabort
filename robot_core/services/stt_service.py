@@ -68,6 +68,7 @@ async def transcribe_audio(
         ],
         "generationConfig": {
             "temperature": 0.1,
+            "maxOutputTokens": 120,
         },
     }
 

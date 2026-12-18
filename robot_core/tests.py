@@ -70,6 +70,7 @@ class GeminiClientTests(TransactionTestCase):
         self.assertEqual([k for _, k in calls], ["AQ.key1", "AQ.key2", "AQ.key3", "AQ.key4"])
         self.assertTrue(all("gemini-3.5-flash-lite" in url for url, _ in calls))
 
+    @override_settings(GEMINI_MODELS=[])
     async def test_fallback_on_503_and_timeout(self):
         urls = []
 
@@ -115,6 +116,39 @@ class GeminiClientTests(TransactionTestCase):
 
         self.assertEqual(GeminiClient.extract_text(res2), "fallback-timeout")
         self.assertIn("gemini-2.5-flash", timeout_urls[-1])
+
+    async def test_multi_model_fallback_on_429_exhaustion_and_thinking_budget(self):
+        calls = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content.decode())
+            calls.append((str(request.url), body.get("generationConfig", {})))
+            if "gemini-2.5-flash-lite" in str(request.url):
+                return httpx.Response(429, json={"error": "quota exhausted"})
+            if "gemini-2.5-flash" in str(request.url):
+                return httpx.Response(429, json={"error": "quota exhausted"})
+            return httpx.Response(
+                200,
+                json={"candidates": [{"content": {"parts": [{"text": "model3-ok"}]}}]},
+            )
+
+        client = GeminiClient(
+            api_keys=["AQ.k1", "AQ.k2"],
+            models=["gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"],
+        )
+        orig_async_client = httpx.AsyncClient
+        with patch(
+            "robot_core.services.gemini_client.httpx.AsyncClient",
+            side_effect=lambda *a, **kw: orig_async_client(
+                *a, transport=httpx.MockTransport(handler), **kw
+            ),
+        ):
+            res = await client.generate_content({"contents": [], "generationConfig": {"temperature": 0.7}})
+
+        self.assertEqual(GeminiClient.extract_text(res), "model3-ok")
+        self.assertEqual(len(calls), 5)  # 2 keys * 2 exhausted models + 1 success on model 3
+        self.assertEqual(calls[0][1].get("thinkingConfig"), {"thinkingBudget": 0})
+        self.assertNotIn("thinkingConfig", calls[-1][1])
 
 
 class AIServicesTests(TransactionTestCase):

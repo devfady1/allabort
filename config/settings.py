@@ -250,11 +250,15 @@ SPECTACULAR_SETTINGS = {
 
 # AI & Audio Pipeline Settings
 GEMINI_API_KEYS = os.getenv("GEMINI_API_KEYS", "")
+GEMINI_MODELS = _env_list("GEMINI_MODELS")
 GEMINI_PRIMARY_MODEL = os.getenv("GEMINI_PRIMARY_MODEL", "gemini-3.5-flash-lite")
 GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-2.5-flash")
 GEMINI_TIMEOUT_SECONDS = float(os.getenv("GEMINI_TIMEOUT_SECONDS", "15.0"))
+AI_HISTORY_LIMIT = int(os.getenv("AI_HISTORY_LIMIT", "6"))
 
 DEFAULT_TTS_VOICE = os.getenv("DEFAULT_TTS_VOICE", "ar-EG-SalmaNeural")
+TTS_RATE = os.getenv("TTS_RATE", "+4%")
+TTS_PITCH = os.getenv("TTS_PITCH", "+0Hz")
 REQUIRE_DEVICE_TOKEN = _env_bool("REQUIRE_DEVICE_TOKEN", default=False)
 AUDIO_MAX_UPLOAD_BYTES = int(os.getenv("AUDIO_MAX_UPLOAD_BYTES", str(5 * 1024 * 1024)))
 WS_AUDIO_CHUNK_SIZE = int(os.getenv("WS_AUDIO_CHUNK_SIZE", "8192"))

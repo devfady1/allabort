@@ -6,6 +6,7 @@ from typing import Any
 from asgiref.sync import async_to_sync
 from channels.db import database_sync_to_async
 from channels.layers import get_channel_layer
+from django.conf import settings
 from django.utils import timezone
 
 from robot_core.models import ChatMessage, RobotCommand, RobotDevice, RobotEvent
@@ -157,7 +158,8 @@ def send_to_robot_sync(device_id: str, frame: dict[str, Any]) -> None:
 @database_sync_to_async
 def _load_device_and_history(device_id: str) -> tuple[RobotDevice, list[ChatMessage]]:
     device = RobotDevice.objects.get(device_id=device_id)
-    recent = list(device.messages.order_by("-created_at")[:10])
+    history_limit = max(0, int(getattr(settings, "AI_HISTORY_LIMIT", 6)))
+    recent = list(device.messages.order_by("-created_at")[:history_limit]) if history_limit else []
     recent.reverse()
     return device, recent
 

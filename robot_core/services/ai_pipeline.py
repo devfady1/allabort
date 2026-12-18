@@ -94,11 +94,8 @@ async def generate_ai_reply(
     """Generate a structured JSON conversational reply + OLED mood/curiosity flags."""
     instruction = (
         f"{system_prompt.strip()}\n\n"
-        "Always respond with valid JSON matching this schema:\n"
-        '{"reply_text": "concise, natural spoken reply", '
-        '"mood": "HAPPY | ANGRY | TIRED | DEFAULT", '
-        '"curiosity": true_or_false}\n'
-        "Set curiosity to true when asking a follow-up question or showing intrigue."
+        "Respond with JSON: {\"reply_text\": str, \"mood\": \"HAPPY|ANGRY|TIRED|DEFAULT\", \"curiosity\": bool}. "
+        "Keep reply_text short (1-2 warm spoken sentences, natural punctuation for TTS, no markdown/emojis)."
     )
 
     payload = {
@@ -108,6 +105,7 @@ async def generate_ai_reply(
         "contents": _build_conversation_contents(history_messages, user_text),
         "generationConfig": {
             "temperature": 0.7,
+            "maxOutputTokens": 180,
             "responseMimeType": "application/json",
             "responseSchema": {
                 "type": "OBJECT",

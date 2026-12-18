@@ -32,11 +32,13 @@ class GeminiClient:
         api_keys: list[str] | None = None,
         primary_model: str | None = None,
         fallback_model: str | None = None,
+        models: list[str] | None = None,
         timeout_seconds: float | None = None,
     ) -> None:
         self._explicit_keys = api_keys
         self._explicit_primary_model = primary_model
         self._explicit_fallback_model = fallback_model
+        self._explicit_models = models
         self._explicit_timeout = timeout_seconds
         self._key_index = 0
 
@@ -53,6 +55,14 @@ class GeminiClient:
         return keys
 
     def _get_models(self) -> list[str]:
+        if self._explicit_models:
+            return [m.strip() for m in self._explicit_models if m and m.strip()]
+
+        if not self._explicit_primary_model and not self._explicit_fallback_model:
+            configured = getattr(settings, "GEMINI_MODELS", None) or []
+            if configured:
+                return [m.strip() for m in configured if m and m.strip()]
+
         primary = self._explicit_primary_model or getattr(
             settings, "GEMINI_PRIMARY_MODEL", "gemini-3.5-flash-lite"
         )
@@ -63,6 +73,19 @@ class GeminiClient:
         if fallback and fallback not in models:
             models.append(fallback)
         return models
+
+    @staticmethod
+    def _payload_for_model(payload: dict[str, Any], model: str) -> dict[str, Any]:
+        if "2.5" not in model and "3." not in model:
+            return payload
+        gen_cfg = payload.get("generationConfig")
+        if isinstance(gen_cfg, dict) and "thinkingConfig" in gen_cfg:
+            return payload
+        cloned = dict(payload)
+        new_cfg = dict(gen_cfg) if isinstance(gen_cfg, dict) else {}
+        new_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+        cloned["generationConfig"] = new_cfg
+        return cloned
 
     def _get_timeout(self) -> float:
         if self._explicit_timeout is not None:
@@ -79,6 +102,7 @@ class GeminiClient:
             for model_idx, model in enumerate(models):
                 has_fallback = model_idx < len(models) - 1
                 url = f"{GEMINI_API_BASE}/{model}:generateContent"
+                model_payload = self._payload_for_model(payload, model)
                 should_fallback = False
 
                 for _ in range(len(keys)):
@@ -90,7 +114,7 @@ class GeminiClient:
                     }
 
                     try:
-                        response = await client.post(url, headers=headers, json=payload)
+                        response = await client.post(url, headers=headers, json=model_payload)
                     except httpx.TimeoutException as exc:
                         last_error = f"Model {model} timed out after {self._get_timeout()}s"
                         logger.warning(
@@ -115,10 +139,11 @@ class GeminiClient:
                         self._key_index = key_pos
                         return response.json()
 
-                    if response.status_code == 503:
-                        last_error = f"Model {model} returned HTTP 503 (high demand)"
+                    if response.status_code in (404, 503):
+                        last_error = f"Model {model} returned HTTP {response.status_code}"
                         logger.warning(
-                            "Gemini 503 on model=%s (%s); switching to fallback if available.",
+                            "Gemini %s on model=%s (%s); switching to next model if available.",
+                            response.status_code,
                             model,
                             _mask_key(current_key),
                         )
@@ -139,6 +164,7 @@ class GeminiClient:
                             _mask_key(current_key),
                         )
                         self._key_index = (key_pos + 1) % len(keys)
+                        should_fallback = True
                         continue
 
                     raise GeminiClientError(
@@ -147,6 +173,7 @@ class GeminiClient:
                     )
 
                 if should_fallback and has_fallback:
+                    logger.info("Switching from exhausted model=%s to next fallback model", model)
                     continue
                 break
 
