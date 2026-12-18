@@ -134,7 +134,7 @@ class GeminiClientTests(TransactionTestCase):
 
         client = GeminiClient(
             api_keys=["AQ.k1", "AQ.k2"],
-            models=["gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"],
+            models=["gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-3.5-flash-lite"],
         )
         orig_async_client = httpx.AsyncClient
         with patch(

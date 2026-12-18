@@ -76,7 +76,7 @@ class GeminiClient:
 
     @staticmethod
     def _payload_for_model(payload: dict[str, Any], model: str) -> dict[str, Any]:
-        if "2.5" not in model and "3." not in model:
+        if "2.5" not in model:
             return payload
         gen_cfg = payload.get("generationConfig")
         if isinstance(gen_cfg, dict) and "thinkingConfig" in gen_cfg:
