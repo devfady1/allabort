@@ -28,6 +28,7 @@ from robot_core.services.conversation import (
 )
 
 logger = logging.getLogger(__name__)
+_ACTIVE_ROBOT_CHANNELS: dict[str, set[str]] = {}
 
 
 def _extract_token_from_scope(scope: dict[str, Any]) -> str:
@@ -147,6 +148,7 @@ class RobotConsumer(AsyncWebsocketConsumer):
         self.is_recording: bool = False
         self.audio_buffer: bytearray = bytearray()
         self._active_tasks: set[asyncio.Task] = set()
+        self._accepted: bool = False
 
         device = await _get_device(self.device_id)
         if device is None:
@@ -163,6 +165,8 @@ class RobotConsumer(AsyncWebsocketConsumer):
 
         await self.channel_layer.group_add(self.robot_group, self.channel_name)
         await self.accept()
+        self._accepted = True
+        _ACTIVE_ROBOT_CHANNELS.setdefault(self.device_id, set()).add(self.channel_name)
 
         device, connected_event = await _set_device_online(
             self.device_id,
@@ -196,7 +200,17 @@ class RobotConsumer(AsyncWebsocketConsumer):
         if hasattr(self, "robot_group"):
             await self.channel_layer.group_discard(self.robot_group, self.channel_name)
 
-        if hasattr(self, "device_id") and await _get_device(self.device_id) is not None:
+        if getattr(self, "_accepted", False):
+            active = _ACTIVE_ROBOT_CHANNELS.get(self.device_id)
+            if active is not None:
+                active.discard(self.channel_name)
+                if not active:
+                    _ACTIVE_ROBOT_CHANNELS.pop(self.device_id, None)
+            still_online = bool(_ACTIVE_ROBOT_CHANNELS.get(self.device_id))
+        else:
+            still_online = True
+
+        if not still_online and hasattr(self, "device_id") and await _get_device(self.device_id) is not None:
             device, disconnected_event = await _set_device_online(
                 self.device_id,
                 online=False,
