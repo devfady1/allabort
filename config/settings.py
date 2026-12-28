@@ -272,7 +272,7 @@ TTS_RATE = os.getenv("TTS_RATE", "auto")
 TTS_PITCH = os.getenv("TTS_PITCH", "auto")
 REQUIRE_DEVICE_TOKEN = _env_bool("REQUIRE_DEVICE_TOKEN", default=False)
 AUDIO_MAX_UPLOAD_BYTES = int(os.getenv("AUDIO_MAX_UPLOAD_BYTES", str(5 * 1024 * 1024)))
-WS_AUDIO_CHUNK_SIZE = int(os.getenv("WS_AUDIO_CHUNK_SIZE", "16384"))
+WS_AUDIO_CHUNK_SIZE = int(os.getenv("WS_AUDIO_CHUNK_SIZE", "8192"))
 
 LOGGING = {
     "version": 1,

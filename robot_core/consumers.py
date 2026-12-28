@@ -412,7 +412,7 @@ class RobotConsumer(AsyncWebsocketConsumer):
         audio_bytes: bytes = event["audio_bytes"]
         message_id: str = event["message_id"]
         audio_url: str = event["audio_url"]
-        chunk_size = int(getattr(settings, "WS_AUDIO_CHUNK_SIZE", 16384))
+        chunk_size = int(getattr(settings, "WS_AUDIO_CHUNK_SIZE", 8192))
         default_rate = int(getattr(settings, "ESP32_AUDIO_SAMPLE_RATE", 24000))
         wav_rate = inspect_wav_sample_rate(audio_bytes, fallback=default_rate)
 
