@@ -236,37 +236,41 @@ async def process_robot_interaction(
     *,
     audio_bytes: bytes | None = None,
     simulated_text: str | None = None,
+    input_mode: str = "ptt",
     base_url: str = "",
-) -> InteractionResult:
+) -> InteractionResult | None:
     """Execute fast single-pass STT+AI (for live voice) -> TTS -> immediate WS streaming."""
     started_at = time.monotonic()
     device, history_messages = await _load_device_and_history(device_id)
+    is_wake_mode = input_mode == "wake" and simulated_text is None
 
     thinking_frame = {
         "type": "robot_state",
         "state": "thinking",
         "mood": device.current_mood,
         "curiosity": device.curiosity,
-        "buzzer": buzzer_for_state("thinking", device.current_mood),
+        "buzzer": None if is_wake_mode else buzzer_for_state("thinking", device.current_mood),
     }
-    # Dispatch thinking visual state to robot immediately while DB event writes in parallel
-    thinking_event_task = asyncio.create_task(
-        _create_event(
-            device,
-            RobotEvent.EventType.THINKING,
-            "Processing incoming voice or simulated input",
-            {"input_mode": "simulated_text" if simulated_text is not None else "audio"},
+    if not is_wake_mode:
+        thinking_event_task = asyncio.create_task(
+            _create_event(
+                device,
+                RobotEvent.EventType.THINKING,
+                "Processing incoming voice or simulated input",
+                {"input_mode": "simulated_text" if simulated_text is not None else input_mode},
+            )
         )
-    )
-    await asyncio.gather(
-        send_to_robot(device_id, thinking_frame),
-        broadcast_to_app(device_id, thinking_frame),
-    )
-    thinking_event = await thinking_event_task
-    await broadcast_to_app(
-        device_id,
-        {"type": "robot_event", "event": format_event(thinking_event)},
-    )
+        await asyncio.gather(
+            send_to_robot(device_id, thinking_frame),
+            broadcast_to_app(device_id, thinking_frame),
+        )
+        thinking_event = await thinking_event_task
+        await broadcast_to_app(
+            device_id,
+            {"type": "robot_event", "event": format_event(thinking_event)},
+        )
+    else:
+        await send_to_robot(device_id, thinking_frame)
 
     try:
         use_single_pass_voice = (
@@ -276,12 +280,27 @@ async def process_robot_interaction(
             and generate_ai_reply is _DEFAULT_GENERATE_AI_REPLY
         )
 
+        follow_up = False
         if use_single_pass_voice and audio_bytes is not None:
             voice_turn = await generate_voice_reply_single_pass(
                 audio_bytes=audio_bytes,
                 system_prompt=device.system_prompt,
                 history_messages=history_messages,
+                wake_word_mode=is_wake_mode,
             )
+            if is_wake_mode and not voice_turn.wake_triggered:
+                await send_to_robot(
+                    device_id,
+                    {
+                        "type": "robot_state",
+                        "state": "idle",
+                        "mood": device.current_mood,
+                        "curiosity": device.curiosity,
+                        "buzzer": None,
+                    },
+                )
+                return None
+            follow_up = voice_turn.follow_up
             user_text = voice_turn.user_text
             ai_reply = AIReply(
                 reply_text=voice_turn.reply_text,
@@ -365,6 +384,7 @@ async def process_robot_interaction(
             "mood": ai_reply.mood,
             "curiosity": ai_reply.curiosity,
             "text": ai_reply.reply_text,
+            "follow_up": follow_up,
             "latency_ms": latency_ms,
             "duration_ms": duration_ms,
             "speech_cues": speech_cues,

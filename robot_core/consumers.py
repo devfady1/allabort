@@ -147,6 +147,7 @@ class RobotConsumer(AsyncWebsocketConsumer):
         self.app_group: str = app_group_name(self.device_id)
         self.audio_mode: str = _extract_query_param(self.scope, "audio_mode", "base64").lower()
         self.is_recording: bool = False
+        self.input_mode: str = "ptt"
         self.audio_buffer: bytearray = bytearray()
         self._active_tasks: set[asyncio.Task] = set()
         self._accepted: bool = False
@@ -277,6 +278,9 @@ class RobotConsumer(AsyncWebsocketConsumer):
         if msg_type == "audio_start":
             self.audio_buffer.clear()
             self.is_recording = True
+            self.input_mode = str(data.get("mode") or "ptt").strip().lower()
+            if self.input_mode == "wake":
+                return
             event = await _record_robot_event(
                 self.device_id,
                 RobotEvent.EventType.LISTENING,
@@ -299,11 +303,13 @@ class RobotConsumer(AsyncWebsocketConsumer):
             self.is_recording = False
             captured_bytes = bytes(self.audio_buffer)
             self.audio_buffer.clear()
+            mode = self.input_mode
+            self.input_mode = "ptt"
             if not captured_bytes:
                 await self.send_json({"type": "error", "detail": "No audio bytes received."})
                 return
             self._spawn_pipeline_task(
-                self._run_safe_pipeline(audio_bytes=captured_bytes)
+                self._run_safe_pipeline(audio_bytes=captured_bytes, input_mode=mode)
             )
             return
 
@@ -393,12 +399,14 @@ class RobotConsumer(AsyncWebsocketConsumer):
         *,
         audio_bytes: bytes | None = None,
         simulated_text: str | None = None,
+        input_mode: str = "ptt",
     ) -> None:
         try:
             await process_robot_interaction(
                 self.device_id,
                 audio_bytes=audio_bytes,
                 simulated_text=simulated_text,
+                input_mode=input_mode,
             )
         except Exception as exc:
             logger.warning("Robot interaction failed (%s): %s", self.device_id, exc)

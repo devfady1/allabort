@@ -64,6 +64,8 @@ class VoiceTurnReply:
     reply_text: str
     mood: str
     curiosity: bool
+    wake_triggered: bool = True
+    follow_up: bool = False
 
 
 def _effective_system_prompt(system_prompt: str) -> str:
@@ -147,12 +149,21 @@ def _parse_ai_response(raw_text: str) -> AIReply:
     return AIReply(reply_text=reply_text, mood=mood, curiosity=curiosity)
 
 
-def _parse_voice_turn_response(raw_text: str) -> VoiceTurnReply:
+def _parse_voice_turn_response(raw_text: str, *, wake_word_mode: bool = False) -> VoiceTurnReply:
     cleaned = _strip_json_fences(raw_text)
     try:
         parsed = json.loads(cleaned)
     except json.JSONDecodeError:
         logger.warning("Gemini voice turn returned non-JSON output; using fallback.")
+        if wake_word_mode:
+            return VoiceTurnReply(
+                user_text="",
+                reply_text="",
+                mood="DEFAULT",
+                curiosity=False,
+                wake_triggered=False,
+                follow_up=False,
+            )
         return VoiceTurnReply(
             user_text="...",
             reply_text=cleaned or "سمعتكش كويس يا صاحبي، قول تاني كده؟",
@@ -161,6 +172,15 @@ def _parse_voice_turn_response(raw_text: str) -> VoiceTurnReply:
         )
 
     if not isinstance(parsed, dict):
+        if wake_word_mode:
+            return VoiceTurnReply(
+                user_text="",
+                reply_text="",
+                mood="DEFAULT",
+                curiosity=False,
+                wake_triggered=False,
+                follow_up=False,
+            )
         return VoiceTurnReply(
             user_text="...",
             reply_text=str(parsed),
@@ -168,10 +188,33 @@ def _parse_voice_turn_response(raw_text: str) -> VoiceTurnReply:
             curiosity=False,
         )
 
+    wake_raw = parsed.get("wake_triggered", True)
+    wake_triggered = (
+        wake_raw.strip().lower() in ("true", "1", "yes")
+        if isinstance(wake_raw, str)
+        else bool(wake_raw)
+    )
+    follow_raw = parsed.get("follow_up", False)
+    follow_up = (
+        follow_raw.strip().lower() in ("true", "1", "yes")
+        if isinstance(follow_raw, str)
+        else bool(follow_raw)
+    )
+
+    if wake_word_mode and not wake_triggered:
+        return VoiceTurnReply(
+            user_text="",
+            reply_text="",
+            mood="DEFAULT",
+            curiosity=False,
+            wake_triggered=False,
+            follow_up=False,
+        )
+
     user_text = str(parsed.get("user_text") or "").strip() or "..."
     reply_text = (
         str(parsed.get("reply_text") or "").strip()
-        or "سمعتكش كويس يا صاحبي، عيدها تاني كده؟"
+        or ("نعم يا روحي؟" if follow_up else "سمعتكش كويس يا قلبي، عيدها تاني كده؟")
     )
     mood, curiosity = _normalize_mood_and_curiosity(parsed)
     return VoiceTurnReply(
@@ -179,6 +222,8 @@ def _parse_voice_turn_response(raw_text: str) -> VoiceTurnReply:
         reply_text=reply_text,
         mood=mood,
         curiosity=curiosity,
+        wake_triggered=True,
+        follow_up=follow_up,
     )
 
 
@@ -308,9 +353,10 @@ async def generate_voice_reply_single_pass(
     system_prompt: str,
     history_messages: Sequence[Any] = (),
     *,
+    wake_word_mode: bool = False,
     client: GeminiClient | None = None,
 ) -> VoiceTurnReply:
-    """Single-pass multimodal STT + Egyptian Masri AI reply in ONE Gemini call (~50% lower latency)."""
+    """Single-pass multimodal STT + Egyptian Masri AI reply (with optional Laport wake-word gate)."""
     if not audio_bytes:
         raise ValueError("Audio payload is empty.")
 
@@ -318,20 +364,54 @@ async def generate_voice_reply_single_pass(
     encoded_audio = base64.b64encode(wav_bytes).decode("ascii")
     persona = _effective_system_prompt(system_prompt)
 
-    instruction = (
-        f"{persona}\n\n"
-        f"{EGYPTIAN_SPOKEN_STYLE_RULES}\n\n"
-        "You will hear spoken user audio. In a SINGLE step:\n"
-        "1. Put the verbatim transcription of what the user said (preserving Egyptian Arabic or English) in `user_text`.\n"
-        "2. Put your immediate, natural pure Egyptian Masri spoken response (1-2 short punchy sentences, no markdown/emojis) in `reply_text`.\n"
-        "3. Choose matching `mood` (HAPPY|ANGRY|TIRED|DEFAULT) and `curiosity` (true if inquisitive/playful/asking back)."
-    )
+    if wake_word_mode:
+        instruction = (
+            f"{persona}\n\n"
+            f"{EGYPTIAN_SPOKEN_STYLE_RULES}\n\n"
+            "HANDS-FREE WAKE-WORD MODE:\n"
+            "Listen carefully to the audio clip.\n"
+            "1. Check if the speaker called your name 'لابورت' (including 'يا لابورت', 'لابور', 'لابورتي', 'Laport', 'Labort') or directly called you.\n"
+            "2. If it is background noise, silence, cough, or someone talking NOT calling 'لابورت': set `wake_triggered`: false, `follow_up`: false, `user_text`: \"\", `reply_text`: \"\".\n"
+            "3. If they ONLY called your name (e.g. 'لابورت' / 'يا لابورت') without asking/saying anything else yet: set `wake_triggered`: true, `follow_up`: true, `mood`: \"HAPPY\", `curiosity`: true, and put a tiny warm Egyptian response in `reply_text` like 'نعم يا روحي؟' or 'عيوني يا قلبي، قوليلي؟'.\n"
+            "4. If they said 'لابورت' AND asked/said something complete: set `wake_triggered`: true, `follow_up`: false, and answer them naturally right away in `reply_text`."
+        )
+        prompt_msg = "اسمع الصوت ده: لو بينادي عليكي باسم لابورت (أو يا لابورت) فعّلي wake_triggered وردي، ولو كلام عادي في الخلفية أو دوشة من غير اسمك رجعي wake_triggered=false:"
+        schema_props = {
+            "wake_triggered": {"type": "BOOLEAN"},
+            "follow_up": {"type": "BOOLEAN"},
+            "user_text": {"type": "STRING"},
+            "reply_text": {"type": "STRING"},
+            "mood": {
+                "type": "STRING",
+                "enum": ["HAPPY", "ANGRY", "TIRED", "DEFAULT"],
+            },
+            "curiosity": {"type": "BOOLEAN"},
+        }
+        schema_req = ["wake_triggered", "follow_up", "user_text", "reply_text", "mood", "curiosity"]
+    else:
+        instruction = (
+            f"{persona}\n\n"
+            f"{EGYPTIAN_SPOKEN_STYLE_RULES}\n\n"
+            "You will hear spoken user audio. In a SINGLE step:\n"
+            "1. Put the verbatim transcription of what the user said (preserving Egyptian Arabic or English) in `user_text`.\n"
+            "2. Put your immediate, natural pure Egyptian Masri spoken response (1-2 short punchy sentences, no markdown/emojis) in `reply_text`.\n"
+            "3. Choose matching `mood` (HAPPY|ANGRY|TIRED|DEFAULT) and `curiosity` (true if inquisitive/playful/asking back)."
+        )
+        prompt_msg = "اسمع الصوت ده، فرّغ كلام المستخدم في user_text ورد عليه فوراً بالمصري الطبيعي في reply_text:"
+        schema_props = {
+            "user_text": {"type": "STRING"},
+            "reply_text": {"type": "STRING"},
+            "mood": {
+                "type": "STRING",
+                "enum": ["HAPPY", "ANGRY", "TIRED", "DEFAULT"],
+            },
+            "curiosity": {"type": "BOOLEAN"},
+        }
+        schema_req = ["user_text", "reply_text", "mood", "curiosity"]
 
     contents = _build_conversation_contents(history_messages, user_text=None)
     audio_parts: list[dict[str, Any]] = [
-        {
-            "text": "اسمع الصوت ده، فرّغ كلام المستخدم في user_text ورد عليه فوراً بالمصري الطبيعي في reply_text:"
-        },
+        {"text": prompt_msg},
         {
             "inlineData": {
                 "mimeType": "audio/wav",
@@ -350,21 +430,13 @@ async def generate_voice_reply_single_pass(
         },
         "contents": contents,
         "generationConfig": {
-            "temperature": 0.65,
+            "temperature": 0.45 if wake_word_mode else 0.65,
             "maxOutputTokens": 240,
             "responseMimeType": "application/json",
             "responseSchema": {
                 "type": "OBJECT",
-                "properties": {
-                    "user_text": {"type": "STRING"},
-                    "reply_text": {"type": "STRING"},
-                    "mood": {
-                        "type": "STRING",
-                        "enum": ["HAPPY", "ANGRY", "TIRED", "DEFAULT"],
-                    },
-                    "curiosity": {"type": "BOOLEAN"},
-                },
-                "required": ["user_text", "reply_text", "mood", "curiosity"],
+                "properties": schema_props,
+                "required": schema_req,
             },
         },
     }
@@ -372,4 +444,4 @@ async def generate_voice_reply_single_pass(
     active_client = client or gemini_client
     response_data = await active_client.generate_content(payload)
     raw_text = active_client.extract_text(response_data)
-    return _parse_voice_turn_response(raw_text)
+    return _parse_voice_turn_response(raw_text, wake_word_mode=wake_word_mode)
