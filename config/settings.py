@@ -260,7 +260,16 @@ GEMINI_TTS_TIMEOUT_SECONDS = float(os.getenv("GEMINI_TTS_TIMEOUT_SECONDS", "9.0"
 AI_HISTORY_LIMIT = int(os.getenv("AI_HISTORY_LIMIT", "6"))
 
 DEFAULT_TTS_VOICE = os.getenv("DEFAULT_TTS_VOICE", "ar-EG-SalmaNeural")
-TTS_ENGINE = os.getenv("TTS_ENGINE", "auto").strip().lower()  # auto | gemini | edge
+TTS_ENGINE = os.getenv("TTS_ENGINE", "auto").strip().lower()  # auto | habibi | gemini | edge
+HABIBI_TTS_URL = os.getenv("HABIBI_TTS_URL", "https://numanhamdi-habibi-tts-egy.hf.space")
+HABIBI_REF_AUDIO = os.getenv("HABIBI_REF_AUDIO", "")
+HABIBI_REF_TEXT = os.getenv(
+    "HABIBI_REF_TEXT",
+    "يا روحي وأنت كمان وحشتني موت، إيه الغيبة دي كلها؟",
+)
+HABIBI_TTS_STEPS = int(os.getenv("HABIBI_TTS_STEPS", "16"))
+HABIBI_TTS_SPEED = float(os.getenv("HABIBI_TTS_SPEED", "1.0"))
+HABIBI_TTS_TIMEOUT_SECONDS = float(os.getenv("HABIBI_TTS_TIMEOUT_SECONDS", "18.0"))
 GEMINI_TTS_MODEL = os.getenv("GEMINI_TTS_MODEL", "gemini-2.5-flash-preview-tts")
 GEMINI_TTS_VOICE = os.getenv("GEMINI_TTS_VOICE", "Puck")  # Natural expressive voice (Puck/Aoede/Orus/Kore/Charon)
 GEMINI_TTS_STYLE = os.getenv(

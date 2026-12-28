@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import edge_tts
+import httpx
 from django.conf import settings
 from pydub import AudioSegment
 
@@ -31,6 +32,9 @@ _ARABIC_RE = re.compile(r"[\u0600-\u06FF]")
 # Fast circuit breaker when Gemini Preview TTS hits free-tier RPM/RPD quota
 _GEMINI_TTS_COOLDOWN_UNTIL: float = 0.0
 _GEMINI_TTS_COOLDOWN_SECONDS: float = 75.0
+_HABIBI_COOLDOWN_UNTIL: float = 0.0
+_HABIBI_COOLDOWN_SECONDS: float = 45.0
+_HABIBI_REF_CACHE: dict[str, str] = {}
 _SHARED_TTS_CLIENT: GeminiClient | None = None
 _SHARED_TTS_CLIENT_MODEL: str = ""
 
@@ -366,6 +370,181 @@ async def _synthesize_with_edge(
     return wav_bytes, mp3_bytes
 
 
+def _default_habibi_ref_path() -> Path:
+    configured = str(getattr(settings, "HABIBI_REF_AUDIO", "")).strip()
+    if configured:
+        return Path(configured)
+    return Path(settings.MEDIA_ROOT) / "voices" / "laport_ref.mp3"
+
+
+def _habibi_convert_wav_bytes(raw_audio: bytes) -> tuple[bytes, bytes]:
+    target_rate = _target_esp32_rate()
+    if len(raw_audio) >= 44 and raw_audio[:4] == b"RIFF" and raw_audio[8:12] == b"WAVE":
+        try:
+            with wave.open(io.BytesIO(raw_audio), "rb") as wf:
+                src_rate = wf.getframerate() or 24000
+                channels = wf.getnchannels() or 1
+                sampwidth = wf.getsampwidth() or 2
+                frames = wf.readframes(wf.getnframes())
+            if channels == 1 and sampwidth == 2:
+                esp_pcm = (
+                    frames
+                    if src_rate == target_rate
+                    else _resample_pcm16_mono(frames, src_rate, target_rate)
+                )
+                wav_bytes = _wrap_pcm16_as_wav(esp_pcm, target_rate)
+                try:
+                    seg = AudioSegment(
+                        data=frames,
+                        sample_width=2,
+                        frame_rate=src_rate,
+                        channels=1,
+                    )
+                    mp3_buf = io.BytesIO()
+                    seg.export(mp3_buf, format="mp3", bitrate="64k")
+                    return wav_bytes, mp3_buf.getvalue()
+                except Exception:
+                    return wav_bytes, wav_bytes
+        except Exception:
+            pass
+    try:
+        seg = AudioSegment.from_file(io.BytesIO(raw_audio))
+        mono = seg.set_frame_rate(target_rate).set_channels(1).set_sample_width(2)
+        wav_buf = io.BytesIO()
+        mono.export(wav_buf, format="wav", parameters=["-acodec", "pcm_s16le"])
+        wav_bytes = wav_buf.getvalue()
+        mp3_buf = io.BytesIO()
+        mono.export(mp3_buf, format="mp3", bitrate="64k")
+        return wav_bytes, mp3_buf.getvalue()
+    except Exception as exc:
+        raise TTSConversionError(f"Failed to convert Habibi-TTS audio: {exc}") from exc
+
+
+async def _upload_habibi_ref(
+    client: httpx.AsyncClient,
+    space_url: str,
+    ref_file: Path,
+) -> str:
+    ref_bytes = await asyncio.to_thread(ref_file.read_bytes)
+    mime = "audio/wav" if ref_file.suffix.lower() == ".wav" else "audio/mpeg"
+    resp = await client.post(
+        f"{space_url}/gradio_api/upload",
+        files={"files": (ref_file.name, ref_bytes, mime)},
+        timeout=httpx.Timeout(15.0, connect=5.0),
+    )
+    resp.raise_for_status()
+    uploaded = resp.json()
+    if not uploaded or not isinstance(uploaded, list):
+        raise TTSConversionError(f"Unexpected Habibi-TTS upload response: {uploaded}")
+    remote_path = str(uploaded[0])
+    _HABIBI_REF_CACHE[f"{space_url}|{ref_file}"] = remote_path
+    return remote_path
+
+
+async def _synthesize_with_habibi(
+    clean_text: str,
+    voice: str | None = None,
+    mood: str = "DEFAULT",
+) -> tuple[bytes, bytes]:
+    """Synthesize authentic Egyptian Arabic speech via Habibi-TTS (Gradio ZeroGPU Space)."""
+    space_url = str(
+        getattr(settings, "HABIBI_TTS_URL", "https://numanhamdi-habibi-tts-egy.hf.space")
+    ).strip().rstrip("/")
+    ref_file = _default_habibi_ref_path()
+    if not ref_file.exists():
+        raise TTSConversionError(f"Habibi-TTS reference audio not found at {ref_file}")
+
+    ref_text = str(
+        getattr(
+            settings,
+            "HABIBI_REF_TEXT",
+            "يا روحي وأنت كمان وحشتني موت، إيه الغيبة دي كلها؟",
+        )
+    ).strip()
+    steps = int(getattr(settings, "HABIBI_TTS_STEPS", 16))
+    base_speed = float(getattr(settings, "HABIBI_TTS_SPEED", 1.0))
+    mood_up = (mood or "DEFAULT").upper()
+    if mood_up == "ANGRY":
+        speed = min(1.25, base_speed * 1.06)
+    elif mood_up == "TIRED":
+        speed = max(0.82, base_speed * 0.90)
+    else:
+        speed = base_speed
+
+    timeout_s = float(getattr(settings, "HABIBI_TTS_TIMEOUT_SECONDS", 18.0))
+    cache_key = f"{space_url}|{ref_file}"
+
+    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_s, connect=5.0)) as client:
+        remote_ref = _HABIBI_REF_CACHE.get(cache_key)
+        if not remote_ref:
+            remote_ref = await _upload_habibi_ref(client, space_url, ref_file)
+
+        for attempt in range(2):
+            payload = {
+                "data": [
+                    {"path": remote_ref, "meta": {"_type": "gradio.FileData"}},
+                    ref_text,
+                    clean_text,
+                    "Egyptian",
+                    steps,
+                    round(speed, 2),
+                    0,
+                    150,
+                    True,
+                ]
+            }
+            call_resp = await client.post(
+                f"{space_url}/gradio_api/call/synthesize",
+                json=payload,
+                timeout=httpx.Timeout(10.0, connect=5.0),
+            )
+            call_resp.raise_for_status()
+            event_id = call_resp.json().get("event_id")
+            if not event_id:
+                raise TTSConversionError("Habibi-TTS returned no event_id.")
+
+            audio_url: str | None = None
+            err_msg: str | None = None
+            async with client.stream(
+                "GET",
+                f"{space_url}/gradio_api/call/synthesize/{event_id}",
+                timeout=httpx.Timeout(timeout_s, connect=5.0),
+            ) as stream:
+                current_event = ""
+                async for line in stream.aiter_lines():
+                    if line.startswith("event:"):
+                        current_event = line.split(":", 1)[1].strip()
+                    elif line.startswith("data:"):
+                        raw_data = line.split(":", 1)[1].strip()
+                        if current_event == "complete":
+                            try:
+                                parsed = httpx.Response(200, content=raw_data).json()
+                                if isinstance(parsed, list) and parsed and isinstance(parsed[0], dict):
+                                    audio_url = parsed[0].get("url")
+                                    if not audio_url and parsed[0].get("path"):
+                                        audio_url = f"{space_url}/gradio_api/file={parsed[0]['path']}"
+                            except Exception:
+                                pass
+                            break
+                        if current_event == "error":
+                            err_msg = raw_data
+                            break
+
+            if audio_url:
+                dl = await client.get(audio_url, timeout=httpx.Timeout(12.0, connect=5.0))
+                dl.raise_for_status()
+                return await asyncio.to_thread(_habibi_convert_wav_bytes, dl.content)
+
+            if attempt == 0 and err_msg and ("not found" in err_msg.lower() or "no such file" in err_msg.lower()):
+                _HABIBI_REF_CACHE.pop(cache_key, None)
+                remote_ref = await _upload_habibi_ref(client, space_url, ref_file)
+                continue
+
+            raise TTSConversionError(f"Habibi-TTS failed: {err_msg or 'no audio url returned'}")
+
+    raise TTSConversionError("Habibi-TTS failed after retry.")
+
+
 async def synthesize_speech(
     text: str,
     voice: str | None = None,
@@ -373,8 +552,8 @@ async def synthesize_speech(
     mood: str = "DEFAULT",
     gemini_tts_client: GeminiClient | None = None,
 ) -> TTSAudio:
-    """Synthesize natural 24kHz Egyptian speech using Gemini TTS (with instant Edge-TTS circuit-breaker fallback)."""
-    global _GEMINI_TTS_COOLDOWN_UNTIL
+    """Synthesize natural 24kHz Egyptian speech via Habibi-TTS -> Gemini TTS -> Edge-TTS fallback."""
+    global _GEMINI_TTS_COOLDOWN_UNTIL, _HABIBI_COOLDOWN_UNTIL
 
     clean_text = _prepare_spoken_text(text)
     if not clean_text:
@@ -384,7 +563,20 @@ async def synthesize_speech(
     wav_bytes: bytes
     mp3_bytes: bytes
 
-    if engine == "gemini":
+    if engine == "habibi":
+        in_habibi_cd = time.monotonic() < _HABIBI_COOLDOWN_UNTIL
+        if not in_habibi_cd:
+            try:
+                wav_bytes, mp3_bytes = await _synthesize_with_habibi(
+                    clean_text, voice=voice, mood=mood
+                )
+            except Exception as exc:
+                _HABIBI_COOLDOWN_UNTIL = time.monotonic() + _HABIBI_COOLDOWN_SECONDS
+                logger.warning("Habibi-TTS unavailable (%s); falling back to Gemini/Edge.", exc)
+                return await _fallback_after_habibi(clean_text, voice=voice, mood=mood, gemini_tts_client=gemini_tts_client)
+        else:
+            return await _fallback_after_habibi(clean_text, voice=voice, mood=mood, gemini_tts_client=gemini_tts_client)
+    elif engine == "gemini":
         try:
             wav_bytes, mp3_bytes = await _synthesize_with_gemini(
                 clean_text, voice=voice, mood=mood, client=gemini_tts_client
@@ -422,6 +614,35 @@ async def synthesize_speech(
             wav_bytes, mp3_bytes = await _synthesize_with_edge(
                 clean_text, voice=voice, mood=mood
             )
+
+    return await _save_tts_audio(wav_bytes, mp3_bytes)
+
+
+async def _fallback_after_habibi(
+    clean_text: str,
+    *,
+    voice: str | None = None,
+    mood: str = "DEFAULT",
+    gemini_tts_client: GeminiClient | None = None,
+) -> TTSAudio:
+    global _GEMINI_TTS_COOLDOWN_UNTIL
+    has_keys = bool(str(getattr(settings, "GEMINI_API_KEYS", "")).strip())
+    in_gem_cd = gemini_tts_client is None and time.monotonic() < _GEMINI_TTS_COOLDOWN_UNTIL
+    if (gemini_tts_client is not None or has_keys) and not in_gem_cd:
+        try:
+            wav_bytes, mp3_bytes = await _synthesize_with_gemini(
+                clean_text, voice=voice, mood=mood, client=gemini_tts_client
+            )
+            return await _save_tts_audio(wav_bytes, mp3_bytes)
+        except Exception as exc:
+            if gemini_tts_client is None:
+                _GEMINI_TTS_COOLDOWN_UNTIL = time.monotonic() + _GEMINI_TTS_COOLDOWN_SECONDS
+            logger.warning("Gemini fallback failed (%s); using edge-tts.", exc)
+    wav_bytes, mp3_bytes = await _synthesize_with_edge(clean_text, voice=voice, mood=mood)
+    return await _save_tts_audio(wav_bytes, mp3_bytes)
+
+
+async def _save_tts_audio(wav_bytes: bytes, mp3_bytes: bytes) -> TTSAudio:
 
     chats_dir = Path(settings.MEDIA_ROOT) / "chats"
     chats_dir.mkdir(parents=True, exist_ok=True)
