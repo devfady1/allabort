@@ -82,6 +82,7 @@ class DashboardController extends StateNotifier<DashboardState> {
   StreamSubscription<Map<String, dynamic>>? _wsSub;
   Timer? _volumeDebounce;
   Timer? _pingTimeout;
+  Timer? _speakingResetTimer;
   int _loadToken = 0;
   String? _loadedDeviceId;
 
@@ -122,6 +123,22 @@ class DashboardController extends StateNotifier<DashboardState> {
             ? frame['curiosity'] as bool
             : current.curiosity,
       );
+      _speakingResetTimer?.cancel();
+      if (rawState == 'speaking') {
+        final explicitDurationMs = (frame['duration_ms'] as num?)?.toInt();
+        final estimatedMs = explicitDurationMs ??
+            ((text != null && text.isNotEmpty)
+                ? (1200 + text.length * 75).clamp(1500, 12000)
+                : 3500);
+        _speakingResetTimer = Timer(
+          Duration(milliseconds: estimatedMs + 350),
+          () {
+            if (mounted && state.pipelineState == 'speaking') {
+              state = state.copyWith(pipelineState: 'idle', clearSnippet: true);
+            }
+          },
+        );
+      }
       state = state.copyWith(
         device: updatedDevice,
         pipelineState: rawState,
@@ -372,6 +389,7 @@ class DashboardController extends StateNotifier<DashboardState> {
     _wsSub?.cancel();
     _volumeDebounce?.cancel();
     _pingTimeout?.cancel();
+    _speakingResetTimer?.cancel();
     super.dispose();
   }
 }

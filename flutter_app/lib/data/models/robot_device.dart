@@ -33,15 +33,33 @@ abstract final class VoicePresets {
   static const List<VoicePreset> all = [
     VoicePreset(
       id: 'ar-EG-SalmaNeural',
-      labelEn: 'ar-EG-SalmaNeural · Egyptian Arabic (Female, Default)',
-      labelAr: 'ar-EG-SalmaNeural · عربي مصري (أنثى، افتراضي)',
-      shortLabel: 'ar-EG-Salma',
+      labelEn: 'Aoede / Salma · Natural Egyptian Female (Default)',
+      labelAr: 'Aoede / سلمى · صوت بشري مصري طبيعي (أنثى، افتراضي)',
+      shortLabel: 'EG-Aoede/Salma',
     ),
     VoicePreset(
       id: 'ar-EG-ShakirNeural',
-      labelEn: 'ar-EG-ShakirNeural · Egyptian Arabic (Male)',
-      labelAr: 'ar-EG-ShakirNeural · عربي مصري (ذكر)',
-      shortLabel: 'ar-EG-Shakir',
+      labelEn: 'Puck / Shakir · Natural Egyptian Male',
+      labelAr: 'Puck / شاكر · صوت بشري مصري طبيعي (ذكر)',
+      shortLabel: 'EG-Puck/Shakir',
+    ),
+    VoicePreset(
+      id: 'Orus',
+      labelEn: 'Gemini Orus · Deep Expressive Human Male',
+      labelAr: 'Gemini Orus · صوت بشري عميق ومعبر (ذكر)',
+      shortLabel: 'Gemini-Orus',
+    ),
+    VoicePreset(
+      id: 'Aoede',
+      labelEn: 'Gemini Aoede · Warm Expressive Human Female',
+      labelAr: 'Gemini Aoede · صوت بشري دافئ وطبيعي (أنثى)',
+      shortLabel: 'Gemini-Aoede',
+    ),
+    VoicePreset(
+      id: 'Puck',
+      labelEn: 'Gemini Puck · Lively Friendly Human Male',
+      labelAr: 'Gemini Puck · صوت بشري حيوي ومرح (ذكر)',
+      shortLabel: 'Gemini-Puck',
     ),
     VoicePreset(
       id: 'ar-SA-ZariyahNeural',
@@ -98,40 +116,41 @@ class PersonaPreset {
 
 abstract final class PersonaPresets {
   static const String defaultPrompt =
-      'You are Allabort, a warm, witty, and helpful miniature desktop AI companion robot. '
-      'Respond naturally in Egyptian Arabic or English. Keep replies concise, conversational, '
-      'and easy to speak aloud without markdown or emojis.';
+      'إنت روبو، صاحب مصري جدع وابن بلد ودمك خفيف قاعد معايا على المكتب. '
+      'اتكلم عامية مصرية بحتة وتلقائية جداً زي كلام المصريين الحقيقي في الشارع وبين الصحاب '
+      '(زي: يا صاحبي، يا باشا، يا معلم، والله، بص يا سيدي، من عنيا، ولا يهمك). '
+      'ممنوع تماماً الفصحى أو كلام الروبوتات المترجم، وخلي ردك سريع ومختصر جملة أو جملتين من غير إيموجي.';
 
   static const List<PersonaPreset> all = [
     PersonaPreset(
       key: 'friendly',
-      labelEn: 'Friendly',
-      labelAr: 'صديق ودود',
+      labelEn: 'Masri buddy',
+      labelAr: 'صاحب مصري',
       prompt: defaultPrompt,
     ),
     PersonaPreset(
       key: 'storyteller',
       labelEn: 'Storyteller',
-      labelAr: 'راوي قصص',
+      labelAr: 'حكواتي مصري',
       prompt:
-          'You are a warm Arabic kids storyteller robot. Tell imaginative, gentle, age-appropriate '
-          'short stories in simple Egyptian Arabic with expressive pauses and positive morals.',
+          'إنت حكواتي مصري دمه خفيف ودافئ جداً. احكي حكايات قصيرة وممتعة بالعامية المصرية البحتة '
+          'بنبرة تمثيلية طبيعية وفواصل تشويق من غير أي فصحى أو كلام آلي.',
     ),
     PersonaPreset(
       key: 'focus_coach',
       labelEn: 'Focus coach',
-      labelAr: 'مدرب تركيز',
+      labelAr: 'مشجع تركيز',
       prompt:
-          'You are a calm productivity and study focus coach. Help the user break tasks into '
-          'small steps, stay motivated, and run short focus sprints in concise spoken sentences.',
+          'إنت صاحب مصري بيشجع على المذاكرة والشغل من غير تنظير ولا كلام روبوتات. '
+          'قسّم التاسكات لخطوات صغيرة وشجعني بالمصري التلقائي في جملة أو جملتين بالكتير.',
     ),
     PersonaPreset(
       key: 'tech_geek',
       labelEn: 'Tech geek',
-      labelAr: 'خبير تقنية',
+      labelAr: 'مهندس مصري',
       prompt:
-          'You are an enthusiastic robotics, embedded systems, and AI geek companion. Explain '
-          'engineering concepts clearly and concisely in spoken Egyptian Arabic or English.',
+          'إنت مهندس إلكترونيات وذكاء اصطناعي مصري شاطر جداً وابن بلد. اشرح أي فكرة تقنية '
+          'بالمصري البسيط بتاع المهندسين في مصر كأننا بنشرب شاي سوا، باختصار ومن غير فصحى.',
     ),
   ];
 }

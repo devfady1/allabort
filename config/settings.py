@@ -255,15 +255,24 @@ GEMINI_API_KEYS = os.getenv("GEMINI_API_KEYS", "")
 GEMINI_MODELS = _env_list("GEMINI_MODELS")
 GEMINI_PRIMARY_MODEL = os.getenv("GEMINI_PRIMARY_MODEL", "gemini-3.5-flash-lite")
 GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-2.5-flash")
-GEMINI_TIMEOUT_SECONDS = float(os.getenv("GEMINI_TIMEOUT_SECONDS", "15.0"))
+GEMINI_TIMEOUT_SECONDS = float(os.getenv("GEMINI_TIMEOUT_SECONDS", "10.0"))
+GEMINI_TTS_TIMEOUT_SECONDS = float(os.getenv("GEMINI_TTS_TIMEOUT_SECONDS", "9.0"))
 AI_HISTORY_LIMIT = int(os.getenv("AI_HISTORY_LIMIT", "6"))
 
 DEFAULT_TTS_VOICE = os.getenv("DEFAULT_TTS_VOICE", "ar-EG-SalmaNeural")
-TTS_RATE = os.getenv("TTS_RATE", "+4%")
-TTS_PITCH = os.getenv("TTS_PITCH", "+0Hz")
+TTS_ENGINE = os.getenv("TTS_ENGINE", "auto").strip().lower()  # auto | gemini | edge
+GEMINI_TTS_MODEL = os.getenv("GEMINI_TTS_MODEL", "gemini-2.5-flash-preview-tts")
+GEMINI_TTS_VOICE = os.getenv("GEMINI_TTS_VOICE", "Puck")  # Natural expressive voice (Puck/Aoede/Orus/Kore/Charon)
+GEMINI_TTS_STYLE = os.getenv(
+    "GEMINI_TTS_STYLE",
+    "Say in a warm, lively, authentic Cairo Egyptian Arabic (Masri) accent, like a close friend speaking casually",
+)
+ESP32_AUDIO_SAMPLE_RATE = int(os.getenv("ESP32_AUDIO_SAMPLE_RATE", "24000"))
+TTS_RATE = os.getenv("TTS_RATE", "auto")
+TTS_PITCH = os.getenv("TTS_PITCH", "auto")
 REQUIRE_DEVICE_TOKEN = _env_bool("REQUIRE_DEVICE_TOKEN", default=False)
 AUDIO_MAX_UPLOAD_BYTES = int(os.getenv("AUDIO_MAX_UPLOAD_BYTES", str(5 * 1024 * 1024)))
-WS_AUDIO_CHUNK_SIZE = int(os.getenv("WS_AUDIO_CHUNK_SIZE", "8192"))
+WS_AUDIO_CHUNK_SIZE = int(os.getenv("WS_AUDIO_CHUNK_SIZE", "16384"))
 
 LOGGING = {
     "version": 1,

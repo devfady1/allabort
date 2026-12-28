@@ -16,7 +16,11 @@ from rest_framework.test import APITestCase
 
 from config.asgi import application
 from robot_core.models import ChatMessage, RobotCommand, RobotDevice, RobotEvent
-from robot_core.services.ai_pipeline import generate_ai_reply
+from robot_core.services.ai_pipeline import (
+    extract_speech_eye_cues,
+    generate_ai_reply,
+    generate_voice_reply_single_pass,
+)
 from robot_core.services.gemini_client import GeminiClient
 from robot_core.services.stt_service import ensure_wav_bytes, transcribe_audio
 from robot_core.services.tts_service import TTSAudio, synthesize_speech
@@ -241,6 +245,88 @@ class AIServicesTests(TransactionTestCase):
                 self.assertEqual(result.audio_bytes, dummy_wav)
         finally:
             shutil.rmtree(tmp_media, ignore_errors=True)
+
+    async def test_gemini_tts_primary_and_auto_fallback(self):
+        import base64
+
+        tmp_media = tempfile.mkdtemp()
+        try:
+            fake_pcm = b"\x00\x00" * 480
+            fake_wav = make_dummy_wav(480)
+            mock_tts = AsyncMock(spec=GeminiClient)
+            mock_tts.generate_content.return_value = {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "inlineData": {
+                                        "mimeType": "audio/L16;rate=24000",
+                                        "data": base64.b64encode(fake_pcm).decode("ascii"),
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+
+            with override_settings(MEDIA_ROOT=tmp_media, TTS_ENGINE="auto"):
+                with patch(
+                    "robot_core.services.tts_service._pcm_to_wav_and_mp3",
+                    return_value=(fake_wav, b"FAKE_MP3"),
+                ):
+                    result = await synthesize_speech(
+                        "أهلاً يا معلم",
+                        voice="ar-EG-ShakirNeural",
+                        gemini_tts_client=mock_tts,
+                    )
+
+            self.assertTrue(result.file_path.exists())
+            self.assertEqual(result.audio_bytes, fake_wav)
+            sent_payload = mock_tts.generate_content.call_args.args[0]
+            self.assertEqual(
+                sent_payload["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"],
+                "Puck",
+            )
+            self.assertEqual(
+                sent_payload["generationConfig"]["responseModalities"],
+                ["AUDIO"],
+            )
+            prompt_sent = sent_payload["contents"][0]["parts"][0]["text"]
+            self.assertIn("Egyptian Arabic (Masri)", prompt_sent)
+            self.assertIn("أهلاً يا معلم", prompt_sent)
+        finally:
+            shutil.rmtree(tmp_media, ignore_errors=True)
+
+    async def test_single_pass_voice_reply_and_speech_eye_cues(self):
+        mock_client = AsyncMock(spec=GeminiClient)
+        mock_client.generate_content.return_value = {}
+        mock_client.extract_text.return_value = json.dumps(
+            {
+                "user_text": "عامل إيه يا صاحبي؟",
+                "reply_text": "والله زي الفل يا باشا، إنت أخبارك إيه النهارده؟",
+                "mood": "HAPPY",
+                "curiosity": True,
+            }
+        )
+
+        pcm = b"\x02\x00" * 320
+        turn = await generate_voice_reply_single_pass(
+            audio_bytes=pcm,
+            system_prompt="",
+            history_messages=(),
+            client=mock_client,
+        )
+        self.assertEqual(turn.user_text, "عامل إيه يا صاحبي؟")
+        self.assertIn("يا باشا", turn.reply_text)
+        self.assertEqual(turn.mood, "HAPPY")
+        self.assertTrue(turn.curiosity)
+
+        cues = extract_speech_eye_cues(turn.reply_text, mood=turn.mood, curiosity=turn.curiosity)
+        self.assertTrue(cues["is_question"])
+        self.assertGreaterEqual(cues["clause_count"], 2)
+        self.assertGreater(len(cues["beats"]), 1)
 
 
 class RestApiTests(APITestCase):

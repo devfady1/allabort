@@ -14,6 +14,7 @@ from django.conf import settings
 from django.utils import timezone
 
 from robot_core.models import RobotCommand, RobotDevice, RobotEvent
+from robot_core.services.tts_service import inspect_wav_sample_rate
 from robot_core.services.conversation import (
     app_group_name,
     broadcast_to_app,
@@ -411,7 +412,9 @@ class RobotConsumer(AsyncWebsocketConsumer):
         audio_bytes: bytes = event["audio_bytes"]
         message_id: str = event["message_id"]
         audio_url: str = event["audio_url"]
-        chunk_size = int(getattr(settings, "WS_AUDIO_CHUNK_SIZE", 8192))
+        chunk_size = int(getattr(settings, "WS_AUDIO_CHUNK_SIZE", 16384))
+        default_rate = int(getattr(settings, "ESP32_AUDIO_SAMPLE_RATE", 24000))
+        wav_rate = inspect_wav_sample_rate(audio_bytes, fallback=default_rate)
 
         await self.send_json(
             {
@@ -419,7 +422,7 @@ class RobotConsumer(AsyncWebsocketConsumer):
                 "message_id": message_id,
                 "audio_url": audio_url,
                 "format": "wav",
-                "sample_rate": 16000,
+                "sample_rate": wav_rate,
                 "bits_per_sample": 16,
                 "channels": 1,
                 "total_bytes": len(audio_bytes),

@@ -193,8 +193,10 @@ class _HeroOledCardState extends State<HeroOledCard>
                   mood: widget.mood,
                   curiosity: widget.curiosity,
                   isOnline: true,
-                  width: 170,
-                  height: 86,
+                  pipelineState: widget.pipelineState,
+                  spokenText: widget.spokenSnippet,
+                  width: 176,
+                  height: 90,
                 ),
                 if (widget.pipelineState != 'idle') ...[
                   const SizedBox(height: 8),

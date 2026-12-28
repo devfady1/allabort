@@ -1,5 +1,7 @@
+import asyncio
 import logging
 import time
+import uuid
 from dataclasses import dataclass
 from typing import Any
 
@@ -11,9 +13,18 @@ from django.utils import timezone
 
 from robot_core.models import ChatMessage, RobotCommand, RobotDevice, RobotEvent
 
-from .ai_pipeline import VALID_MOODS, generate_ai_reply
+from .ai_pipeline import (
+    AIReply,
+    VALID_MOODS,
+    extract_speech_eye_cues,
+    generate_ai_reply,
+    generate_voice_reply_single_pass,
+)
 from .stt_service import transcribe_audio
-from .tts_service import TTSAudio, synthesize_speech
+from .tts_service import TTSAudio, estimate_wav_duration_ms, synthesize_speech
+
+_DEFAULT_TRANSCRIBE_AUDIO = transcribe_audio
+_DEFAULT_GENERATE_AI_REPLY = generate_ai_reply
 
 logger = logging.getLogger(__name__)
 
@@ -185,17 +196,21 @@ def _create_chat_message(
     sender: str,
     text: str,
     *,
+    message_id: uuid.UUID | None = None,
     mood: str = "DEFAULT",
     relative_audio_path: str | None = None,
     latency_ms: int | None = None,
 ) -> ChatMessage:
-    msg = ChatMessage(
-        device=device,
-        sender=sender,
-        text=text,
-        mood=mood,
-        latency_ms=latency_ms,
-    )
+    kwargs: dict[str, Any] = {
+        "device": device,
+        "sender": sender,
+        "text": text,
+        "mood": mood,
+        "latency_ms": latency_ms,
+    }
+    if message_id is not None:
+        kwargs["id"] = message_id
+    msg = ChatMessage(**kwargs)
     if relative_audio_path:
         msg.audio_file.name = relative_audio_path
     msg.save()
@@ -223,16 +238,10 @@ async def process_robot_interaction(
     simulated_text: str | None = None,
     base_url: str = "",
 ) -> InteractionResult:
-    """Execute full STT -> AI Processing -> TTS -> persistence & WebSocket streaming."""
+    """Execute fast single-pass STT+AI (for live voice) -> TTS -> immediate WS streaming."""
     started_at = time.monotonic()
     device, history_messages = await _load_device_and_history(device_id)
 
-    thinking_event = await _create_event(
-        device,
-        RobotEvent.EventType.THINKING,
-        "Processing incoming voice or simulated input",
-        {"input_mode": "simulated_text" if simulated_text is not None else "audio"},
-    )
     thinking_frame = {
         "type": "robot_state",
         "state": "thinking",
@@ -240,68 +249,115 @@ async def process_robot_interaction(
         "curiosity": device.curiosity,
         "buzzer": buzzer_for_state("thinking", device.current_mood),
     }
-    await send_to_robot(device_id, thinking_frame)
-    await broadcast_to_app(device_id, thinking_frame)
+    # Dispatch thinking visual state to robot immediately while DB event writes in parallel
+    thinking_event_task = asyncio.create_task(
+        _create_event(
+            device,
+            RobotEvent.EventType.THINKING,
+            "Processing incoming voice or simulated input",
+            {"input_mode": "simulated_text" if simulated_text is not None else "audio"},
+        )
+    )
+    await asyncio.gather(
+        send_to_robot(device_id, thinking_frame),
+        broadcast_to_app(device_id, thinking_frame),
+    )
+    thinking_event = await thinking_event_task
     await broadcast_to_app(
         device_id,
         {"type": "robot_event", "event": format_event(thinking_event)},
     )
 
     try:
-        user_text = await transcribe_audio(
-            audio_bytes,
-            simulated_text=simulated_text,
-        )
-        user_msg = await _create_chat_message(
-            device,
-            ChatMessage.Sender.USER,
-            user_text,
-            mood=device.current_mood,
-        )
-        await broadcast_to_app(
-            device_id,
-            {
-                "type": "chat_message",
-                "message": format_chat_message(user_msg, base_url=base_url),
-            },
+        use_single_pass_voice = (
+            simulated_text is None
+            and bool(audio_bytes)
+            and transcribe_audio is _DEFAULT_TRANSCRIBE_AUDIO
+            and generate_ai_reply is _DEFAULT_GENERATE_AI_REPLY
         )
 
-        ai_reply = await generate_ai_reply(
-            user_text=user_text,
-            system_prompt=device.system_prompt,
-            history_messages=history_messages,
-        )
+        if use_single_pass_voice and audio_bytes is not None:
+            voice_turn = await generate_voice_reply_single_pass(
+                audio_bytes=audio_bytes,
+                system_prompt=device.system_prompt,
+                history_messages=history_messages,
+            )
+            user_text = voice_turn.user_text
+            ai_reply = AIReply(
+                reply_text=voice_turn.reply_text,
+                mood=voice_turn.mood,
+                curiosity=voice_turn.curiosity,
+            )
+            # Start TTS synthesis immediately IN PARALLEL with persisting the user message!
+            async def _save_and_broadcast_user() -> ChatMessage:
+                msg = await _create_chat_message(
+                    device,
+                    ChatMessage.Sender.USER,
+                    user_text,
+                    mood=device.current_mood,
+                )
+                await broadcast_to_app(
+                    device_id,
+                    {
+                        "type": "chat_message",
+                        "message": format_chat_message(msg, base_url=base_url),
+                    },
+                )
+                return msg
 
-        tts_audio = await synthesize_speech(
-            ai_reply.reply_text,
-            voice=device.tts_voice,
-        )
+            user_msg, tts_audio = await asyncio.gather(
+                _save_and_broadcast_user(),
+                synthesize_speech(
+                    ai_reply.reply_text,
+                    voice=device.tts_voice,
+                    mood=ai_reply.mood,
+                ),
+            )
+        else:
+            user_text = await transcribe_audio(
+                audio_bytes,
+                simulated_text=simulated_text,
+            )
+            user_msg = await _create_chat_message(
+                device,
+                ChatMessage.Sender.USER,
+                user_text,
+                mood=device.current_mood,
+            )
+            await broadcast_to_app(
+                device_id,
+                {
+                    "type": "chat_message",
+                    "message": format_chat_message(user_msg, base_url=base_url),
+                },
+            )
+
+            ai_reply = await generate_ai_reply(
+                user_text=user_text,
+                system_prompt=device.system_prompt,
+                history_messages=history_messages,
+            )
+
+            try:
+                tts_audio = await synthesize_speech(
+                    ai_reply.reply_text,
+                    voice=device.tts_voice,
+                    mood=ai_reply.mood,
+                )
+            except TypeError:
+                tts_audio = await synthesize_speech(
+                    ai_reply.reply_text,
+                    voice=device.tts_voice,
+                )
 
         latency_ms = int((time.monotonic() - started_at) * 1000)
-        device = await _update_device_ai_state(
-            device,
+        duration_ms = estimate_wav_duration_ms(tts_audio.audio_bytes)
+        speech_cues = extract_speech_eye_cues(
+            ai_reply.reply_text,
             mood=ai_reply.mood,
             curiosity=ai_reply.curiosity,
         )
-
-        robot_msg = await _create_chat_message(
-            device,
-            ChatMessage.Sender.ROBOT,
-            ai_reply.reply_text,
-            mood=ai_reply.mood,
-            relative_audio_path=tts_audio.relative_path,
-            latency_ms=latency_ms,
-        )
-        speaking_event = await _create_event(
-            device,
-            RobotEvent.EventType.SPEAKING,
-            "Robot responding with synthesized audio",
-            {
-                "mood": ai_reply.mood,
-                "curiosity": ai_reply.curiosity,
-                "latency_ms": latency_ms,
-            },
-        )
+        robot_msg_uuid = uuid.uuid4()
 
         speaking_frame = {
             "type": "robot_state",
@@ -310,14 +366,52 @@ async def process_robot_interaction(
             "curiosity": ai_reply.curiosity,
             "text": ai_reply.reply_text,
             "latency_ms": latency_ms,
+            "duration_ms": duration_ms,
+            "speech_cues": speech_cues,
             "buzzer": buzzer_for_state("speaking", ai_reply.mood),
         }
-        await send_to_robot(device_id, speaking_frame)
-        await stream_audio_to_robot(
-            device_id,
-            message_id=str(robot_msg.id),
-            audio_url=tts_audio.audio_url,
-            audio_bytes=tts_audio.audio_bytes,
+
+        # Stream audio to the physical robot IMMEDIATELY while DB updates happen concurrently!
+        async def _stream_to_hardware() -> None:
+            await send_to_robot(device_id, speaking_frame)
+            await stream_audio_to_robot(
+                device_id,
+                message_id=str(robot_msg_uuid),
+                audio_url=tts_audio.audio_url,
+                audio_bytes=tts_audio.audio_bytes,
+            )
+
+        async def _persist_reply() -> tuple[RobotDevice, ChatMessage, RobotEvent]:
+            updated_dev = await _update_device_ai_state(
+                device,
+                mood=ai_reply.mood,
+                curiosity=ai_reply.curiosity,
+            )
+            r_msg = await _create_chat_message(
+                updated_dev,
+                ChatMessage.Sender.ROBOT,
+                ai_reply.reply_text,
+                message_id=robot_msg_uuid,
+                mood=ai_reply.mood,
+                relative_audio_path=tts_audio.relative_path,
+                latency_ms=latency_ms,
+            )
+            s_ev = await _create_event(
+                updated_dev,
+                RobotEvent.EventType.SPEAKING,
+                "Robot responding with synthesized audio",
+                {
+                    "mood": ai_reply.mood,
+                    "curiosity": ai_reply.curiosity,
+                    "latency_ms": latency_ms,
+                    "duration_ms": duration_ms,
+                },
+            )
+            return updated_dev, r_msg, s_ev
+
+        _, (device, robot_msg, speaking_event) = await asyncio.gather(
+            _stream_to_hardware(),
+            _persist_reply(),
         )
 
         await broadcast_to_app(device_id, speaking_frame)
@@ -438,7 +532,14 @@ async def dispatch_device_command(
         if not text:
             raise ValueError("speak_text command requires a non-empty 'text' in payload.")
         voice = str(clean_payload.get("voice") or "").strip() or device.tts_voice
-        tts_audio = await synthesize_speech(text, voice=voice)
+        try:
+            tts_audio = await synthesize_speech(
+                text,
+                voice=voice,
+                mood=device.current_mood,
+            )
+        except TypeError:
+            tts_audio = await synthesize_speech(text, voice=voice)
         latency_ms = int((time.monotonic() - started_at) * 1000)
         chat_message = await _create_chat_message(
             device,
@@ -451,6 +552,12 @@ async def dispatch_device_command(
         clean_payload["text"] = text
         clean_payload["voice"] = voice
         clean_payload["message_id"] = str(chat_message.id)
+        clean_payload["duration_ms"] = estimate_wav_duration_ms(tts_audio.audio_bytes)
+        clean_payload["speech_cues"] = extract_speech_eye_cues(
+            text,
+            mood=device.current_mood,
+            curiosity=device.curiosity,
+        )
         clean_payload["audio_url"] = (
             f"{base_url.rstrip('/')}{tts_audio.audio_url}"
             if base_url
