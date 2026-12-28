@@ -372,7 +372,7 @@ async def generate_voice_reply_single_pass(
             "Listen carefully to the audio clip.\n"
             "1. Check if the speaker called your name 'لابورت' (including 'يا لابورت', 'لابور', 'لابورتي', 'Laport', 'Labort') or directly called you.\n"
             "2. If it is background noise, silence, cough, or someone talking NOT calling 'لابورت': set `wake_triggered`: false, `follow_up`: false, `user_text`: \"\", `reply_text`: \"\".\n"
-            "3. If they ONLY called your name (e.g. 'لابورت' / 'يا لابورت') without asking/saying anything else yet: set `wake_triggered`: true, `follow_up`: true, `mood`: \"HAPPY\", `curiosity`: true, and put a tiny warm Egyptian response in `reply_text` like 'نعم يا روحي؟' or 'عيوني يا قلبي، قوليلي؟'.\n"
+            "3. If they ONLY called your name (e.g. 'لابورت' / 'يا لابورت' / 'يا بت يا لابورت') without asking/saying anything else yet: set `wake_triggered`: true, `follow_up`: true, `mood`: \"HAPPY\", `curiosity`: true, and put a tiny warm Egyptian response in `reply_text` like 'نعم يا روحي؟' or 'عيوني يا قلبي؟'.\n"
             "4. If they said 'لابورت' AND asked/said something complete: set `wake_triggered`: true, `follow_up`: false, and answer them naturally right away in `reply_text`."
         )
         prompt_msg = "اسمع الصوت ده: لو بينادي عليكي باسم لابورت (أو يا لابورت) فعّلي wake_triggered وردي، ولو كلام عادي في الخلفية أو دوشة من غير اسمك رجعي wake_triggered=false:"

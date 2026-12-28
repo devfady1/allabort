@@ -149,6 +149,7 @@ class RobotConsumer(AsyncWebsocketConsumer):
         self.is_recording: bool = False
         self.input_mode: str = "ptt"
         self.audio_buffer: bytearray = bytearray()
+        self._pipeline_task: asyncio.Task | None = None
         self._active_tasks: set[asyncio.Task] = set()
         self._accepted: bool = False
 
@@ -276,9 +277,14 @@ class RobotConsumer(AsyncWebsocketConsumer):
         msg_type = str(data.get("type") or "").strip().lower()
 
         if msg_type == "audio_start":
+            self.input_mode = str(data.get("mode") or "ptt").strip().lower()
+            # Ignore overlapping ambient wake triggers while a turn is already running
+            if self.input_mode == "wake" and self._pipeline_task and not self._pipeline_task.done():
+                self.is_recording = False
+                self.audio_buffer.clear()
+                return
             self.audio_buffer.clear()
             self.is_recording = True
-            self.input_mode = str(data.get("mode") or "ptt").strip().lower()
             if self.input_mode == "wake":
                 return
             event = await _record_robot_event(
@@ -300,17 +306,22 @@ class RobotConsumer(AsyncWebsocketConsumer):
             return
 
         if msg_type == "audio_end":
+            was_recording = self.is_recording
             self.is_recording = False
             captured_bytes = bytes(self.audio_buffer)
             self.audio_buffer.clear()
             mode = self.input_mode
             self.input_mode = "ptt"
-            if not captured_bytes:
-                await self.send_json({"type": "error", "detail": "No audio bytes received."})
+            if not was_recording or not captured_bytes:
                 return
-            self._spawn_pipeline_task(
+            if mode == "wake" and self._pipeline_task and not self._pipeline_task.done():
+                return
+            task = asyncio.create_task(
                 self._run_safe_pipeline(audio_bytes=captured_bytes, input_mode=mode)
             )
+            self._pipeline_task = task
+            self._active_tasks.add(task)
+            task.add_done_callback(self._on_task_done)
             return
 
         if msg_type == "simulate_input":
